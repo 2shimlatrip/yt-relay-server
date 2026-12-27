@@ -26,14 +26,14 @@ wss.on('connection', (ws, req) => {
     '-f', 'webm', '-i', '-',
     '-c:v', 'libx264', '-preset', 'ultrafast', '-tune', 'zerolatency',
     '-b:v', '2500k', '-maxrate', '2500k', '-bufsize', '5000k',
-    '-pix_fmt', 'yuv420p', '-g', '60',
+    '-pix_fmt', 'yuv420p', '-g', '60', '-r', '30',
     '-c:a', 'aac', '-b:a', '128k', '-ar', '44100',
     '-f', 'flv',
     `rtmp://a.rtmp.youtube.com/live2/${streamKey}`
   ]);
 
-  ffmpeg.stderr.on('data', (d) => console.log('ffmpeg:', d.toString());
-  ffmpeg.on('close', (code) => console.log('ffmpeg exited with code:', code);
+  ffmpeg.stderr.on('data', (d) => console.log('ffmpeg:', d.toString()));
+  ffmpeg.on('close', (code) => console.log('ffmpeg exited with code:', code));
 
   ws.on('message', (msg) => {
     if (ffmpeg.stdin.writable) {
@@ -42,5 +42,10 @@ wss.on('connection', (ws, req) => {
   });
 
   ws.on('close', () => {
-    log('Stopping YouTube Live stream...');
-    try {
+    console.log('Stopping YouTube Live stream...');
+    try { ffmpeg.stdin.end(); } catch {}
+    ffmpeg.kill('SIGINT');
+  });
+});
+
+server.listen(PORT, () => console.log(`YT Relay running on port ${PORT}`));
