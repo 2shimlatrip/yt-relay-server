@@ -6,40 +6,58 @@ app.use(cors());
 app.use(express.json());
 
 const GEMINI_API_KEY = process.env.GEMINI_API_KEY;
-const GEMINI_URL =
-  "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent";
+
 // Health check route
 app.get("/", (req, res) => {
   res.json({ status: "Education Hub AI Backend Running - app is live now" });
 });
 
-// Helper: Gemini API call
+// Helper: Gemini API call with Auto-Retry + Fallback Models
 async function callGemini(prompt) {
   if (!GEMINI_API_KEY) {
     throw new Error("GEMINI_API_KEY Render Environment mein set nahi hai!");
   }
 
-  const response = await fetch(`${GEMINI_URL}?key=${GEMINI_API_KEY}`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      contents: [{ parts: [{ text: prompt }] }],
-      generationConfig: {
-        temperature: 0.7,
-        maxOutputTokens: 2048,
-        responseMimeType: "application/json",
-      },
-    }),
-  });
+  const models = ["gemini-3.8-flash", "gemini-2.5-flash", "gemini-2.5-flash-lite"];
 
-  if (!response.ok) {
-    const errText = await response.text();
-    throw new Error(`Gemini API Error (${response.status}): ${errText}`);
+  for (const model of models) {
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${GEMINI_API_KEY}`;
+
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      const response = await fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          contents: [{ parts: [{ text: prompt }] }],
+          generationConfig: {
+            temperature: 0.7,
+            maxOutputTokens: 2048,
+            responseMimeType: "application/json",
+          },
+        }),
+      });
+
+      if (response.ok) {
+        const data = await response.json();
+        return (data?.candidates?.[0]?.content?.parts?.[0]?.text || "").trim();
+      }
+
+      // 503 (High Demand) ya 429 ho toh 2 sec wait karke retry karega
+      if (response.status === 503 || response.status === 429) {
+        console.warn(`${model} busy (${response.status}), attempt ${attempt} failed. Retrying...`);
+        await new Promise((r) => setTimeout(r, 2000));
+        continue;
+      }
+
+      // 404 (Model not found) par seedha next model try karega
+      if (response.status === 404) break;
+
+      const errText = await response.text();
+      throw new Error(`Gemini API Error (${response.status}): ${errText}`);
+    }
   }
 
-  const data = await response.json();
-  const text = data?.candidates?.[0]?.content?.parts?.[0]?.text || "";
-  return text.trim();
+  throw new Error("Saare Gemini models abhi busy hain. Kripya 1 minute baad try karein.");
 }
 
 // 1. Schedule AI Class & Generate Hinglish Script + Whiteboard Steps
@@ -76,7 +94,6 @@ Create 5 well-structured steps:
     try {
       steps = JSON.parse(raw);
     } catch (e) {
-      // Fallback agar Gemini ne JSON ke bahar text likh diya ho
       const match = raw.match(/\[[\s\S]*\]/);
       if (!match) throw new Error("Gemini ne valid JSON steps return nahi kiye.");
       steps = JSON.parse(match[0]);
