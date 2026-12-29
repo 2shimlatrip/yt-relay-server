@@ -33,14 +33,21 @@ async function callGemini(prompt, schema = null) {
     }
 
     for (let attempt = 1; attempt <= 2; attempt++) {
-      const response = await fetch(url, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          contents: [{ parts: [{ text: prompt }] }],
-          generationConfig,
-        }),
-      });
+      let response;
+   try {
+     response = await fetch(url, {
+       method: "POST",
+       headers: { "Content-Type": "application/json" },
+       body: JSON.stringify({
+         contents: [{ parts: [{ text: prompt }] }],
+         generationConfig,
+       }),
+     });
+   } catch (networkErr) {
+     console.warn(`${model} network error:`, networkErr.message);
+     await new Promise((r) => setTimeout(r, 2000));
+     continue;
+   }
 
       if (response.ok) {
         const data = await response.json();
