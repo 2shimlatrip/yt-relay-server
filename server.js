@@ -5,86 +5,129 @@ const app = express();
 app.use(cors());
 app.use(express.json());
 
-const PORT = process.env.PORT || 3000;
 const GEMINI_API_KEY = process.env.GEMINI_API_KEY;
+const GEMINI_URL =
+  "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent";
 
-// Health check
+// Health check route
 app.get("/", (req, res) => {
-  res.json({ status: "Education Hub AI Backend Running" });
+  res.json({ status: "Education Hub AI Backend Running - app is live now" });
 });
 
-// Gemini API Helper
-async function callGemini(prompt, expectJson = false) {
-  if (!GEMINI_API_KEY) throw new Error("GEMINI_API_KEY missing in Render Environment Variables");
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${GEMINI_API_KEY}`;
-  const body = {
-    contents: [{ parts: [{ text: prompt }] }],
-    generationConfig: expectJson ? { responseMimeType: "application/json" } : {}
-  };
-  const response = await fetch(url, {
+// Helper: Gemini API call
+async function callGemini(prompt) {
+  if (!GEMINI_API_KEY) {
+    throw new Error("GEMINI_API_KEY Render Environment mein set nahi hai!");
+  }
+
+  const response = await fetch(`${GEMINI_URL}?key=${GEMINI_API_KEY}`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body)
+    body: JSON.stringify({
+      contents: [{ parts: [{ text: prompt }] }],
+      generationConfig: {
+        temperature: 0.7,
+        maxOutputTokens: 2048,
+      },
+    }),
   });
+
   if (!response.ok) {
     const errText = await response.text();
-    throw new Error(`Gemini API error: ${errText}`);
+    throw new Error(`Gemini API Error (${response.status}): ${errText}`);
   }
+
   const data = await response.json();
-  return data.candidates?.[0]?.content?.parts?.[0]?.text || "";
+  const text = data?.candidates?.[0]?.content?.parts?.[0]?.text || "";
+  return text.trim();
 }
 
-// 1. T-10 Min: Schedule & Pre-generate 10-min Hinglish Script + Whiteboard Steps
+// 1. Schedule AI Class & Generate Hinglish Script + Whiteboard Steps
 app.post("/api/schedule-ai-class", async (req, res) => {
   try {
-    const { topic, batch = "SSC CGL / CPO", durationMin = 10 } = req.body;
-    if (!topic) return res.status(400).json({ success: false, error: "Topic is required" });
+    const { topic, batch = "SSC CGL / CPO Foundation", durationMin = 10 } = req.body || {};
+    if (!topic) {
+      return res.status(400).json({ success: false, error: "Topic is required." });
+    }
 
     const prompt = `
-You are an experienced, warm Indian Maths/SSC teacher teaching "${topic}" for "${batch}" in natural Hinglish (Roman Hindi + English terms).
-Create a ${durationMin}-minute live class plan:
-- First 7-8 minutes: Concept + 1 short trick + 1 worked PYQ-style example.
-- Last 2 minutes: Doubt invitation prompt.
-Return ONLY a valid JSON array of 8-12 steps:
-[
-  {
-    "stepNo": 1,
-    "durationSec": 45,
-    "title": "Short Heading",
-    "boardText": "Line-by-line text/formula to write on whiteboard (use \\n for new lines)",
-    "speech": "Natural Hinglish speech while writing on board"
-  }
-]`;
-    const raw = await callGemini(prompt, true);
-    const steps = JSON.parse(raw);
-    res.json({ success: true, status: "READY", topic, batch, steps });
+You are an expert Indian competitive exam teacher (SSC CGL / CPO / RRB NTPC style).
+Create a ${durationMin}-minute Hinglish lecture script for the topic: "${topic}" (Batch: ${batch}).
+
+Return ONLY a valid JSON array (no markdown fences, no extra text before or after).
+Each item in the array must have exactly these keys:
+- "stepNo": number (1, 2, 3, 4, 5)
+- "title": short English/Hinglish heading for whiteboard
+- "boardText": concise notes, formula, or solved example to type on whiteboard (use \\n for new lines)
+- "speech": natural, friendly Hinglish explanation that the AI teacher will speak aloud (2-4 sentences, Indian teacher tone)
+
+Create 5 well-structured steps:
+1. Intro & Concept
+2. Core Formula / Short Trick
+3. Solved Example 1
+4. Solved Example 2 (Exam Level)
+5. Quick Revision & Homework
+`.trim();
+
+    let raw = await callGemini(prompt);
+    raw = raw.replace(/^```json\s*/i, "").replace(/^```\s*/i, "").replace(/```$/i, "").trim();
+
+    let steps;
+    try {
+      steps = JSON.parse(raw);
+    } catch (e) {
+      // Fallback agar Gemini ne JSON ke bahar text likh diya ho
+      const match = raw.match(/\[[\s\S]*\]/);
+      if (!match) throw new Error("Gemini ne valid JSON steps return nahi kiye.");
+      steps = JSON.parse(match[0]);
+    }
+
+    return res.json({
+      success: true,
+      topic,
+      batch,
+      steps,
+    });
   } catch (err) {
-    console.error("Schedule Error:", err);
-    res.status(500).json({ success: false, error: err.message });
+    console.error("schedule-ai-class error:", err.message);
+    return res.status(500).json({ success: false, error: err.message });
   }
 });
 
-// 2. Last 2-3 Min: Smart Comment Filter + Teacher Doubt Reply
+// 2. Smart Doubt Filter & Hinglish Reply
 app.post("/api/filter-doubt", async (req, res) => {
   try {
-    const { topic, studentName = "Student", comment } = req.body;
-    if (!comment) return res.json({ relevant: false, reply: "" });
+    const { topic = "", studentName = "Student", comment = "" } = req.body || {};
+    if (!comment.trim()) {
+      return res.status(400).json({ relevant: false, reply: "" });
+    }
 
     const prompt = `
-Current live class topic: "${topic}".
-Student "${studentName}" commented: "${comment}".
-Rules:
-1. If spam, greeting ("hi", "hello", "good morning", "gm"), or off-topic, return JSON: {"relevant": false, "reply": ""}
-2. If it is a genuine doubt about "${topic}", reply in 1-2 short sentences like a friendly Indian teacher in Hinglish. Return JSON: {"relevant": true, "reply": "your short Hinglish answer"}`;
-    const raw = await callGemini(prompt, true);
-    const result = JSON.parse(raw);
-    res.json(result);
+You are an Indian competitive exam teacher currently teaching "${topic}".
+A student named "${studentName}" commented: "${comment}".
+
+Determine if this comment is a genuine study doubt related to "${topic}" (or exam maths/reasoning/GK context).
+Ignore greetings ("hi", "hello", "good morning"), spam, or off-topic chat.
+
+Return ONLY valid JSON (no markdown fences):
+{"relevant": true/false, "reply": "short, friendly Hinglish answer (1-2 sentences) if relevant, else empty string"}
+`.trim();
+
+    let raw = await callGemini(prompt);
+    raw = raw.replace(/^```json\s*/i, "").replace(/^```\s*/i, "").replace(/```$/i, "").trim();
+
+    const parsed = JSON.parse(raw);
+    return res.json({
+      relevant: Boolean(parsed.relevant),
+      reply: parsed.reply || "",
+    });
   } catch (err) {
-    console.error("Doubt Error:", err);
-    res.status(500).json({ relevant: false, reply: "" });
+    console.error("filter-doubt error:", err.message);
+    return res.status(500).json({ relevant: false, reply: "Abhi doubt check nahi ho paya, thodi der mein try karein." });
   }
 });
 
+const PORT = process.env.PORT || 3000;
 app.listen(PORT, () => {
-  console.log(`Server running on port ${PORT}`);
+  console.log(`Education Hub AI Backend running on port ${PORT}`);
 });
